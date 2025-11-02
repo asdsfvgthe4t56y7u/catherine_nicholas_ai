@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Catherine Nicholas - محاورة وتوليد صور</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Set a custom font for Arabic/Aesthetics -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&display=swap');
+        body {
+            font-family: 'Cairo', sans-serif;
+            margin: 0;
+            padding: 0;
+        }
+        .ai-gradient {
+            background-image: linear-gradient(to right, #1d4ed8, #0ea5e9);
+        }
+        /* Custom scrollbar for message area */
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 8px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background-color: #0e7490;
+            border-radius: 4px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background-color: #1f2937;
+        }
+        /* Ensure the textarea height starts correctly */
+        #user-input {
+            min-height: 48px;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-gray-100 h-screen flex flex-col">
+
+    <!-- Chat Application Container - Takes up full height -->
+    <div id="chat-app" class="flex flex-col flex-grow w-full max-w-6xl mx-auto">
+        
+        <!-- Header: Simple title bar for the chat app -->
+        <header class="p-4 border-b border-cyan-800/50 shadow-lg bg-gray-900 sticky top-0 z-10">
+            <div class="flex justify-between items-center px-4 sm:px-6 lg:px-8">
+                <h1 class="text-2xl font-extrabold text-cyan-400 tracking-wider">
+                    <span class="ai-gradient bg-clip-text text-transparent">Catherine Nicholas</span> | المحاور الفني
+                </h1>
+                <span class="text-sm text-gray-500">
+                    نص (Gemini) وصور (Imagen)
+                </span>
+            </div>
+        </header>
+
+        <!-- Message Display Area - Scrollable and takes remaining height -->
+        <div id="messages" class="flex-grow p-4 md:p-8 space-y-6 overflow-y-auto custom-scrollbar">
+            <!-- Initial welcome message (System/AI) -->
+            <div class="flex justify-start">
+                <div class="bg-gray-800 p-4 rounded-xl rounded-tr-none max-w-xl text-white shadow-lg border border-cyan-800/50">
+                    <p class="font-bold text-cyan-400 mb-2">كاثرين نيكولاس:</p>
+                    <p>أهلاً بك! أنا نموذج لغة متقدم، جاهز للمحاورة وتوليد الصور. جرب أن تطلب مني: **"ارسم لي قطة فضائية ترتدي خوذة"**.</p>
+                </div>
+            </div>
+            <!-- Messages will be injected here -->
+        </div>
+
+        <!-- Message Input Area - Fixed at the bottom -->
+        <div class="p-4 bg-gray-900 border-t border-cyan-700/50 w-full max-w-4xl mx-auto">
+            <form id="chat-form" class="flex items-end space-x-2 space-x-reverse">
+                <textarea id="user-input" class="flex-grow bg-gray-700 text-white p-3 rounded-xl focus:ring-2 focus:ring-cyan-500 focus:outline-none resize-none overflow-hidden" placeholder="أدخل رسالتك هنا... (اضغط Enter للإرسال. جرب: 'صمم صورة لـ...')" rows="1"></textarea>
+                <button type="submit" id="send-button" class="bg-cyan-600 hover:bg-cyan-700 text-white p-3 rounded-full shadow-lg transition duration-300 transform active:scale-95 disabled:bg-gray-600 disabled:opacity-50">
+                    <!-- Send Icon -->
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                    </svg>
+                </button>
+            </form>
+            <p class="text-xs text-gray-600 mt-2 text-center">
+                *لإضافة سطر جديد، استخدم Shift + Enter.
+            </p>
+        </div>
+    </div>
+
+
+    <!-- JavaScript and AI Chat Logic -->
+    <script type="module">
+        // Firebase Imports (Mandatory Setup for Canvas environment)
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- Firebase Initialization (Mandatory Setup) ---
+        // Global variables (mandatory for Canvas)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        let auth, db, userId;
+
+        // AI Chat variables
+        const TEXT_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=";
+        const IMAGE_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=";
+        const API_KEY = ""; // Kept empty as per instructions
+        const SYSTEM_PROMPT = "You are Catherine Nicholas, a sophisticated, helpful, and friendly AI assistant. You speak only Arabic. You can generate text and images. If the user asks for an image or picture (using keywords like 'صورة' or 'ارسم'), acknowledge the request but do not generate the text; the client side handles the image generation call. Otherwise, respond concisely and professionally in Arabic.";
+        let chatHistory = [];
+
+        const messagesContainer = document.getElementById('messages');
+        const chatForm = document.getElementById('chat-form');
+        const userInput = document.getElementById('user-input');
+        const sendButton = document.getElementById('send-button');
+
+        // Utility to display messages
+        function displayMessage(content, isUser, sources = [], imageUrl = null) {
+            const messageWrapper = document.createElement('div');
+            messageWrapper.className = `flex ${isUser ? 'justify-end' : 'justify-start'}`;
+
+            const messageBubble = document.createElement('div');
+            // AI messages have a different background and border
+            const bubbleClass = isUser
+                ? 'bg-cyan-600 text-white rounded-bl-none'
+                : 'bg-gray-800 text-gray-100 rounded-tr-none border border-cyan-800/50';
+
+            messageBubble.className = `p-4 rounded-xl max-w-xs sm:max-w-xl shadow-lg transition-opacity duration-500 ${bubbleClass}`;
+            
+            // Display Image (if available) - Prepend to AI message bubble
+            if (imageUrl && !isUser) {
+                const imageElement = document.createElement('img');
+                imageElement.src = imageUrl;
+                imageElement.className = 'mb-3 rounded-lg shadow-xl w-full h-auto';
+                imageElement.alt = 'صورة تم إنشاؤها بواسطة الذكاء الاصطناعي';
+                messageBubble.appendChild(imageElement);
+            }
+
+            // Add sender name for AI messages
+            if (!isUser) {
+                messageBubble.innerHTML += `<p class="font-bold text-cyan-400 mb-2">كاثرين نيكولاس:</p>`;
+            }
+
+            // Display Text (if available) - Append after name/image
+            if (content) {
+                // Use innerHTML to handle markdown/links and preserve line breaks
+                messageBubble.innerHTML += content.replace(/\n/g, '<br>');
+            }
+            
+            // Append sources if available
+            if (sources.length > 0) {
+                const sourcesDiv = document.createElement('div');
+                sourcesDiv.className = 'mt-3 text-xs text-gray-400 border-t border-gray-700 pt-2';
+                sourcesDiv.innerHTML = '<span class="font-bold">المصادر:</span>' + sources.map((s, i) =>
+                    `<a href="${s.uri}" target="_blank" class="text-cyan-400 hover:text-cyan-300 block overflow-hidden whitespace-nowrap overflow-ellipsis" title="${s.title || s.uri}">${s.title || 'رابط المصدر'}</a>`
+                ).join('');
+                messageBubble.appendChild(sourcesDiv);
+            }
+
+            messageWrapper.appendChild(messageBubble);
+            messagesContainer.appendChild(messageWrapper);
+            messagesContainer.scrollTop = messagesContainer.scrollHeight;
+        }
+
+        // Function to handle the API call with exponential backoff
+        async function callApiWithBackoff(apiUrl, payload, maxRetries = 5, delay = 1000) {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    // Note: apiUrl already includes the model endpoint
+                    const response = await fetch(apiUrl + API_KEY, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (response.ok) {
+                        return await response.json();
+                    } else if (response.status === 429 || response.status >= 500) {
+                        // Rate limit or server error, retry
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        delay *= 2; // Exponential backoff
+                    } else {
+                        // Non-retryable error
+                        const error = await response.json();
+                        throw new Error(`API Error: ${response.status} - ${error.error.message}`);
+                    }
+                } catch (error) {
+                    if (i === maxRetries - 1) {
+                        console.error("Max retries reached. Failed to fetch from API.", error);
+                        throw error;
+                    }
+                }
+            }
+        }
+
+        // Function to process the text API response and extract data
+        function processResponse(result) {
+            const candidate = result.candidates?.[0];
+            const responseData = { text: "عذراً، لم أتمكن من توليد استجابة واضحة.", sources: [] };
+
+            if (candidate && candidate.content?.parts?.[0]?.text) {
+                responseData.text = candidate.content.parts[0].text;
+
+                // Extract grounding sources (if any)
+                const groundingMetadata = candidate.groundingMetadata;
+                if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                    responseData.sources = groundingMetadata.groundingAttributions
+                        .map(attribution => ({
+                            uri: attribution.web?.uri,
+                            title: attribution.web?.title,
+                        }))
+                        .filter(source => source.uri && source.title);
+                }
+            }
+            return responseData;
+        }
+        
+        // --- Image Generation Logic ---
+        function isImageGenerationRequest(message) {
+            const keywords = ['صورة', 'صور', 'ارسم', 'صمم', 'إنشاء صورة', 'Generate image', 'create picture'];
+            const lowerCaseMessage = message.toLowerCase();
+            return keywords.some(keyword => lowerCaseMessage.includes(keyword));
+        }
+
+        async function generateImage(prompt) {
+            const loadingIndicator = document.getElementById('loading-indicator');
+            // Update loading message for image generation
+            loadingIndicator.querySelector('.text-sm').textContent = 'جاري توليد الصورة... قد يستغرق الأمر بضع ثوانٍ.';
+            
+            // Extract the descriptive part of the prompt for the image model
+            // Simple heuristic: keep the whole prompt as the description
+            
+            const payload = {
+                instances: [{ prompt: prompt }],
+                parameters: { "sampleCount": 1 }
+            };
+
+            try {
+                const result = await callApiWithBackoff(IMAGE_API_URL, payload);
+                const prediction = result.predictions?.[0];
+
+                if (prediction && prediction.bytesBase64Encoded) {
+                    const imageUrl = `data:image/png;base64,${prediction.bytesBase64Encoded}`;
+                    
+                    const responseText = `تم إنشاء الصورة المطلوبة بنجاح بناءً على وصفك: **${prompt}**`;
+                    
+                    // Remove loading indicator
+                    loadingIndicator.closest('.flex').remove();
+                    
+                    // Display message with image
+                    displayMessage(responseText, false, [], imageUrl);
+
+                } else {
+                    loadingIndicator.closest('.flex').remove();
+                    displayMessage("عذراً، لم أتمكن من إنشاء الصورة. يرجى المحاولة بوصف آخر.", false);
+                }
+
+            } catch (e) {
+                console.error("Image generation error:", e);
+                loadingIndicator.closest('.flex').remove();
+                displayMessage("عذراً، حدث خطأ أثناء توليد الصورة. الرجاء المحاولة مرة أخرى.", false);
+            }
+        }
+
+        // --- Text Generation Logic ---
+        async function generateText(message) {
+            const loadingIndicator = document.getElementById('loading-indicator');
+            loadingIndicator.querySelector('.text-sm').textContent = 'جاري التفكير...';
+            
+            // 3. Construct and send payload (using chat history for context)
+            const payload = {
+                contents: chatHistory,
+                tools: [{ "google_search": {} }], // Enable grounding for current info
+                systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+            };
+
+            try {
+                const result = await callApiWithBackoff(TEXT_API_URL, payload);
+                const { text, sources } = processResponse(result);
+
+                // 4. Remove loading indicator and display AI response
+                loadingIndicator.closest('.flex').remove();
+                displayMessage(text, false, sources);
+
+                // 5. Update history
+                chatHistory.push({ role: "model", parts: [{ text: text }] });
+
+            } catch (e) {
+                console.error("Chat error (Text):", e);
+                loadingIndicator.closest('.flex').remove();
+                displayMessage("عذراً، حدث خطأ أثناء الاتصال بالذكاء الاصطناعي للمحاورة. الرجاء المحاولة مرة أخرى.", false);
+            }
+        }
+
+
+        // Main function to handle sending a message
+        async function sendMessage(event) {
+            event.preventDefault();
+            const message = userInput.value.trim();
+            if (!message) return;
+
+            // 1. Disable input and display user message
+            userInput.value = '';
+            userInput.style.height = '48px'; // Reset textarea height
+            sendButton.disabled = true;
+
+            displayMessage(message, true);
+            
+            // 2. Display loading indicator
+            const loadingMessageElement = document.createElement('div');
+            loadingMessageElement.className = 'flex justify-start';
+            loadingMessageElement.innerHTML = `
+                <div id="loading-indicator" class="bg-gray-800 p-4 rounded-xl rounded-tr-none text-gray-400 max-w-xl shadow-lg border border-cyan-800/50">
+                    <div class="flex items-center space-x-2 space-x-reverse">
+                        <p class="font-bold text-cyan-400 mb-0">كاثرين نيكولاس:</p>
+                        <svg class="animate-spin h-5 w-5 text-cyan-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                        </svg>
+                        <span class="text-sm">جاري التفكير...</span>
+                    </div>
+                </div>
+            `;
+            messagesContainer.appendChild(loadingMessageElement);
+            messagesContainer.scrollTop = messagesContainer.scrollHeight;
+
+
+            if (isImageGenerationRequest(message)) {
+                await generateImage(message);
+            } else {
+                // Only push to history for conversational turns
+                chatHistory.push({ role: "user", parts: [{ text: message }] });
+                await generateText(message);
+            }
+            
+            // Final cleanup
+            sendButton.disabled = false;
+            userInput.focus();
+        }
+
+        // Auto-resize textarea function
+        function autoResize() {
+            this.style.height = 'auto';
+            this.style.height = (this.scrollHeight) + 'px';
+            if (this.scrollHeight > 120) { // Max height for 6 rows
+                this.style.overflowY = 'auto';
+                this.style.height = '120px';
+            } else {
+                this.style.overflowY = 'hidden';
+            }
+        }
+
+        // Initialization function
+        async function initApp() {
+            // --- Firebase Initialization ---
+            if (firebaseConfig) {
+                try {
+                    const app = initializeApp(firebaseConfig);
+                    db = getFirestore(app);
+                    auth = getAuth(app);
+                    setLogLevel('debug'); // Enable Firestore logging
+
+                    if (initialAuthToken) {
+                        await signInWithCustomToken(auth, initialAuthToken);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                    userId = auth.currentUser?.uid || crypto.randomUUID();
+                    console.log("Firebase Auth and Firestore initialized. User ID:", userId);
+                } catch (error) {
+                    console.error("Error during Firebase initialization:", error);
+                }
+            } else {
+                console.warn("Firebase config not available. Running in local mode.");
+                userId = crypto.randomUUID();
+            }
+            // --- End Firebase Initialization ---
+
+
+            // Event listeners
+            chatForm.addEventListener('submit', sendMessage);
+            userInput.addEventListener('input', autoResize);
+            
+            // Allow Shift+Enter for new line, Enter for send
+            userInput.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    sendMessage(e);
+                }
+            });
+        }
+
+        // Start the application after the window loads
+        window.onload = initApp;
+    </script>
+</body>
+</html>
